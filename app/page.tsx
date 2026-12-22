@@ -1,23 +1,25 @@
 "use client";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import * as G from "@/lib/game";
 import { load, saveCloud, saveLocal } from "@/lib/save";
 
 const Scene = dynamic(() => import("@/components/Scene"), { ssr: false });
-const btn = "rounded-xl border border-white/15 bg-white/10 p-3 text-left active:scale-95 transition disabled:opacity-40";
-const left = (ms: number) => {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 3600)} sa ${Math.floor((s % 3600) / 60)} dk ${s % 60} sn`;
-};
+const btn = "shrink-0 rounded-xl border border-white/15 bg-slate-900/80 px-3 py-2 text-left text-sm active:scale-95 transition disabled:opacity-40";
+const TOOLS = ["move", "water", "sand", "soil", "rock", "forest", "city", "up", "down"] as const;
+type Tool = (typeof TOOLS)[number];
+const label = (t: Tool) => t === "move" ? "Döndür" : t === "up" ? "Yükselt" : t === "down" ? "Alçalt" : G.SURFACES.find((x) => x.id === t)!.name;
+const mins = (ms: number) => `${Math.max(1, Math.ceil(ms / 60000))} dk`;
 
 export default function Page() {
   const [s, setS] = useState<G.State | null>(null);
   const [ready, setReady] = useState(false);
   const [name, setName] = useState("");
-  const [sel, setSel] = useState<number | null>(null);
-  const [panel, setPanel] = useState<"race" | "log" | null>(null);
+  const [tool, setTool] = useState<Tool>("move");
+  const [zoom, setZoom] = useState(0);
+  const [brush, setBrush] = useState(0.12);
+  const [panel, setPanel] = useState<"lab" | "tech" | null>(null);
+  const pinch = useRef(0);
   const latest = useRef(s);
   latest.current = s;
 
@@ -35,87 +37,96 @@ export default function Page() {
   if (!s) return (
     <main className="mx-auto flex h-full max-w-md flex-col justify-center gap-3 p-6">
       <h1 className="text-4xl font-bold">PLANORA</h1>
-      <p>Irkını seç, gezegenini kur ve hayatta tut.</p>
-      <input className={btn} value={name} maxLength={24} onChange={(e) => setName(e.target.value)} placeholder="Irkının adı" />
-      {(Object.keys(G.RACES) as G.Race[]).map((r) => (
-        <button key={r} className={btn} disabled={!name.trim()} onClick={() => setS(G.newState(name.trim(), r))}>
-          <b>{G.RACES[r].name}</b><br />{G.RACES[r].info}
-        </button>
-      ))}
+      <p>Çorak bir gezegenin var. Denizlerini, topraklarını ve uygarlığını sen yaratacaksın.</p>
+      <input className={btn} value={name} maxLength={24} onChange={(e) => setName(e.target.value)} placeholder="Gezegeninin adı" />
+      <button className={btn} disabled={!name.trim()} onClick={() => setS(G.newState(name.trim()))}>Gezegeni yarat</button>
     </main>
   );
 
-  const change = (fn: (d: G.State) => void) => setS((p) => { if (!p) return p; const d = structuredClone(G.advance(p, Date.now())); fn(d); return d; });
-  const build = (i: number, kind: G.Kind) => change((d) => {
-    const cur = d.slots[i], lv = (cur?.level ?? 0) + 1, c = G.cost(kind, lv);
-    if (cur?.doneAt || d.res.mineral < c.mineral || d.res.energy < c.energy) return;
-    if (d.slots.filter((b) => b?.doneAt).length >= 2) return;
-    d.res.mineral -= c.mineral; d.res.energy -= c.energy;
-    d.slots[i] = { kind, level: lv, doneAt: d.at + c.ms };
+  const change = (fn: (d: G.State) => void) => setS((p) => { if (!p) return p; const d = { ...p, stock: { ...p.stock }, el: { ...p.el } }; fn(d); return d; });
+
+  const paint = (cells: number[]) => change((d) => {
+    const mat = d.mat.split(""), high = d.high.split("");
+    for (const i of cells) {
+      if (tool === "up") {
+        if (d.stock.rock >= 1 && high[i] < "9" && mat[i] !== "1") { high[i] = String(+high[i] + 1); d.stock.rock--; }
+      } else if (tool === "down") {
+        if (high[i] > "0") high[i] = String(+high[i] - 1);
+      } else if (tool !== "move") {
+        const code = String(G.SURFACES.findIndex((x) => x.id === tool));
+        // orman yalnızca toprağa ekilir
+        if (mat[i] !== code && d.stock[tool] >= 1 && (tool !== "forest" || mat[i] === "3")) { mat[i] = code; d.stock[tool]--; }
+      }
+    }
+    d.mat = mat.join(""); d.high = high.join("");
   });
-  const ev = G.nextEvent(s, s.at), rate = G.rates(s), busy = s.slots.filter((b) => b?.doneAt).length;
-  const b = sel === null ? null : s.slots[sel];
-  const option = (k: G.Kind) => {
-    const c = G.cost(k, (b?.level ?? 0) + 1);
-    return (
-      <button key={k} className={btn} disabled={busy >= 2 || s.res.mineral < c.mineral || s.res.energy < c.energy} onClick={() => build(sel!, k)}>
-        <b>{b ? "Yükselt" : G.BUILDINGS[k].name}</b>
-        <div className="text-xs opacity-80">{G.BUILDINGS[k].info}<br />{c.mineral} maden, {c.energy} enerji, {c.ms / 60000} dk</div>
-      </button>
-    );
-  };
+
+  const rate = G.rates(s);
+  const touchGap = (t: React.TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const zoomBy = (v: number) => setZoom((z) => Math.min(1, Math.max(0, z + v)));
 
   return (
     <main className="relative h-[100dvh] w-full">
-      <Scene state={s} selected={sel} onSelect={(i) => { setSel(i); setPanel(null); }} danger={ev.t - s.at < G.H / 2} />
-      <header className="absolute inset-x-0 top-0 space-y-2 p-3 pt-[max(.75rem,env(safe-area-inset-top))]">
-        <div className="grid grid-cols-4 gap-1 text-center text-xs sm:mx-auto sm:max-w-xl">
-          {(Object.keys(G.RES) as (keyof G.Res)[]).map((k) => (
-            <div key={k} className="rounded-lg bg-black/40 p-1.5">{G.RES[k]}<div className="text-base font-bold">{Math.floor(s.res[k])}</div>{rate[k] >= 0 ? "+" : ""}{Math.round(rate[k])}/sa</div>
-          ))}
+      <div className="h-full" onWheel={(e) => zoomBy(-e.deltaY / 1500)}
+        onTouchStart={(e) => { if (e.touches.length === 2) pinch.current = touchGap(e.touches); }}
+        onTouchMove={(e) => { if (e.touches.length !== 2) return; const g = touchGap(e.touches); zoomBy((g - pinch.current) / 400); pinch.current = g; }}>
+        <Scene mat={s.mat} high={s.high} zoom={zoom} paint={tool !== "move"} onPaint={paint} brush={brush} />
+      </div>
+      <header className="absolute inset-x-0 top-0 p-3 pt-[max(.75rem,env(safe-area-inset-top))] text-center text-xs">
+        <b className="text-base">{s.name}</b>
+        <div className="mx-auto mt-1 grid max-w-xl grid-cols-6 gap-1">
+          {(Object.keys(G.ELEMENTS) as G.El[]).map((k) => <div key={k} className="rounded-lg bg-black/40 p-1" title={G.ELEMENTS[k]}>{k}<br />{Math.floor(s.el[k])}</div>)}
+          <div className="rounded-lg bg-black/40 p-1">Bilim<br />{Math.floor(s.science)}</div>
         </div>
-        <p className="text-center text-xs">{s.name}: {Math.floor(s.pop)}/{G.capacity(s)} nüfus, {busy}/2 inşaat</p>
-        <p className={`mx-auto w-fit rounded-full px-3 py-1 text-xs ${ev.t - s.at < G.H / 2 ? "animate-pulse bg-red-600" : "bg-black/40"}`}>
-          {G.EVENTS[ev.kind]}: {left(ev.t - s.at)}, savunma %{Math.round(G.defense(s, ev.kind) * 100)}
-        </p>
       </header>
-      <nav className="absolute inset-x-0 bottom-0 flex justify-center gap-2 p-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
-        <button className={btn} onClick={() => { setPanel("race"); setSel(null); }}>Irkını geliştir</button>
-        <button className={btn} onClick={() => { setPanel("log"); setSel(null); }}>Olay günlüğü</button>
-      </nav>
-      <AnimatePresence>
-        {(sel !== null || panel) && (
-          <motion.section initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={{ type: "spring", damping: 28, stiffness: 260 }}
-            className="absolute inset-x-0 bottom-0 z-10 mx-auto max-h-[55%] max-w-xl overflow-y-auto rounded-t-3xl bg-slate-900/95 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-            <button className="float-right p-2" onClick={() => { setSel(null); setPanel(null); }}>Kapat</button>
-            {sel !== null && <>
-              <h2 className="mb-3 text-lg font-bold">{b ? `${G.BUILDINGS[b.kind].name}, seviye ${b.level}` : "Boş arazi"}</h2>
-              {b?.doneAt ? <p>İnşaat sürüyor: {left(b.doneAt - s.at)}</p> :
-                <div className="grid grid-cols-2 gap-2">{b ? option(b.kind) : (Object.keys(G.BUILDINGS) as G.Kind[]).map(option)}</div>}
-            </>}
-            {panel === "race" && <>
-              <h2 className="mb-3 text-lg font-bold">{G.RACES[s.race].name}</h2>
-              {s.research && <p className="mb-2">{G.TRAITS[s.research.trait].name} araştırılıyor: {left(s.research.doneAt - s.at)}</p>}
-              <div className="grid gap-2">
-                {(Object.keys(G.TRAITS) as G.Trait[]).map((t) => {
-                  const c = G.researchCost(s.traits[t]);
+      <footer className="absolute inset-x-0 bottom-0 mx-auto max-w-2xl space-y-2 p-2 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+        {panel && (
+          <section className="max-h-[40dvh] overflow-y-auto rounded-2xl bg-slate-950/95 p-3">
+            {panel === "lab" && <>
+              <p className="mb-2 text-sm">{s.job ? `Üretiliyor: ${label(s.job.mat)}, ${mins(s.job.doneAt - s.at)}` : "Elementlerden madde üret (200 birim)"}</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(Object.keys(G.RECIPES) as G.Mat[]).map((m) => {
+                  const r = G.RECIPES[m], use = Object.entries(r.use) as [G.El, number][];
+                  const locked = !!r.tech && !s.tech.includes(r.tech);
                   return (
-                    <button key={t} className={btn} disabled={!!s.research || s.res.science < c.science || s.traits[t] >= 5}
-                      onClick={() => change((d) => { if (d.research || d.res.science < c.science) return; d.res.science -= c.science; d.research = { trait: t, doneAt: d.at + c.ms }; })}>
-                      <b>{G.TRAITS[t].name}, seviye {s.traits[t]}/5</b>
-                      <div className="text-xs">{G.TRAITS[t].info}. {c.science} bilim, {c.ms / G.H} saat</div>
+                    <button key={m} className={btn} disabled={locked || !!s.job || use.some(([k, v]) => s.el[k] < v)}
+                      onClick={() => change((d) => { use.forEach(([k, v]) => (d.el[k] -= v)); d.job = { mat: m, doneAt: Date.now() + r.min * 60_000 }; })}>
+                      <b>{label(m)}</b><br />{locked ? "Teknoloji gerekli" : `${use.map(([k, v]) => `${v} ${k}`).join(", ")}, ${r.min} dk`}
                     </button>
                   );
                 })}
               </div>
             </>}
-            {panel === "log" && <>
-              <h2 className="mb-3 text-lg font-bold">Olay günlüğü</h2>
-              {s.log.length ? s.log.map((l) => <p key={l.t} className="border-t border-white/10 py-2 text-sm">{new Date(l.t).toLocaleString("tr-TR")}<br />{l.text}</p>) : <p>Henüz olay yok. İlk tehdit gelmeden savunmanı hazırla.</p>}
-            </>}
-          </motion.section>
+            {panel === "tech" && <div className="grid gap-2">
+              {s.research && <p className="text-sm">Araştırma sürüyor: {mins(s.research.doneAt - s.at)}</p>}
+              {G.TECHS.map((t) => {
+                const done = s.tech.includes(t.id), locked = !!t.need && !s.tech.includes(t.need);
+                return (
+                  <button key={t.id} className={btn} disabled={done || locked || !!s.research || s.science < t.cost}
+                    onClick={() => change((d) => { d.science -= t.cost; d.research = { id: t.id, doneAt: Date.now() + t.hours * G.H }; })}>
+                    <b>{t.name}{done ? " (tamamlandı)" : ""}</b><br />{t.info}. {t.cost} bilim, {t.hours} saat
+                  </button>
+                );
+              })}
+              {s.log.map((l) => <p key={l} className="text-xs opacity-70">{l}</p>)}
+            </div>}
+          </section>
         )}
-      </AnimatePresence>
+        <label className="flex items-center gap-2 text-xs">Uzaklaş
+          <input className="flex-1" type="range" min={0} max={1} step={0.01} value={zoom} onChange={(e) => setZoom(+e.target.value)} />Yakınlaş</label>
+        {tool !== "move" && <label className="flex items-center gap-2 text-xs">Fırça
+          <input className="flex-1" type="range" min={0.05} max={0.35} step={0.01} value={brush} onChange={(e) => setBrush(+e.target.value)} />
+          <span>Saatlik bilim {Math.round(rate.science)}</span></label>}
+        <div className="flex gap-2 overflow-x-auto">
+          <button className={btn} onClick={() => setPanel(panel === "lab" ? null : "lab")}>Laboratuvar</button>
+          <button className={btn} onClick={() => setPanel(panel === "tech" ? null : "tech")}>Teknoloji</button>
+          {TOOLS.map((t) => (
+            <button key={t} className={`${btn} ${tool === t ? "!bg-amber-400 !text-black" : ""}`} onClick={() => { setTool(t); setPanel(null); }}>
+              {label(t)}{t in s.stock ? ` ${s.stock[t as G.Mat]}` : ""}
+            </button>
+          ))}
+        </div>
+      </footer>
     </main>
   );
 }

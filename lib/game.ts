@@ -1,115 +1,86 @@
 export const H = 3600_000;
-export const EVENT_EVERY = 8 * H;
-export type Res = { energy: number; mineral: number; food: number; science: number };
-export const RES: Record<keyof Res, string> = { energy: "Enerji", mineral: "Maden", food: "Besin", science: "Bilim" };
+export const METEOR_EVERY = 12 * H;
 
-export const BUILDINGS = {
-  solar: { name: "Güneş santrali", info: "Enerji üretir", color: "#f2b134", mineral: 60, energy: 0, min: 5 },
-  mine: { name: "Maden ocağı", info: "Maden çıkarır", color: "#b08968", mineral: 40, energy: 30, min: 8 },
-  farm: { name: "Sera", info: "Besin yetiştirir", color: "#6fcf97", mineral: 50, energy: 20, min: 8 },
-  lab: { name: "Laboratuvar", info: "Bilim üretir", color: "#56ccf2", mineral: 100, energy: 80, min: 20 },
-  habitat: { name: "Yaşam kubbesi", info: "Nüfus kapasitesi +50", color: "#e0e6f0", mineral: 90, energy: 40, min: 15 },
-  turret: { name: "Savunma kulesi", info: "Akıncılara karşı korur", color: "#eb5757", mineral: 150, energy: 100, min: 30 },
-  shield: { name: "Kalkan jeneratörü", info: "Meteor ve güneş fırtınasını zayıflatır", color: "#bb6bd9", mineral: 180, energy: 160, min: 45 },
-} as const;
-export type Kind = keyof typeof BUILDINGS;
+export const ELEMENTS = { H: "Hidrojen", O: "Oksijen", Si: "Silisyum", C: "Karbon", Fe: "Demir" } as const;
+export type El = keyof typeof ELEMENTS;
 
-export const RACES = {
-  terran: { name: "Terralılar", info: "Besin +%25", bonus: { food: 1.25 } },
-  lith: { name: "Lithoidler", info: "Maden +%25", bonus: { mineral: 1.25 } },
-  synth: { name: "Sentetikler", info: "Bilim +%25", bonus: { science: 1.25 } },
-} as const;
-export type Race = keyof typeof RACES;
+// Dizideki sıra, kayıttaki yüzey kodudur
+export const SURFACES = [
+  { id: "bare", name: "Çorak", color: "#6f665f" },
+  { id: "water", name: "Su", color: "#1f6f9f" },
+  { id: "sand", name: "Kum", color: "#d8bf82" },
+  { id: "soil", name: "Toprak", color: "#7a5236" },
+  { id: "rock", name: "Kaya", color: "#9a9ca3" },
+  { id: "forest", name: "Orman", color: "#3f7d44" },
+  { id: "city", name: "Şehir", color: "#c9ced8" },
+] as const;
+export type Mat = "water" | "sand" | "soil" | "rock" | "forest" | "city";
 
-export const TRAITS = {
-  industry: { name: "Sanayi zekâsı", info: "Seviye başına üretim +%10" },
-  biology: { name: "Üreme biyolojisi", info: "Seviye başına nüfus artışı +%20" },
-  adapt: { name: "Uyum yeteneği", info: "Seviye başına afet hasarı -%8" },
-} as const;
-export type Trait = keyof typeof TRAITS;
+export const RECIPES: Record<Mat, { use: Partial<Record<El, number>>; min: number; tech?: string }> = {
+  water: { use: { H: 40, O: 20 }, min: 5 },
+  sand: { use: { Si: 20, O: 40 }, min: 5 },
+  rock: { use: { Si: 30, O: 30, Fe: 10 }, min: 10 },
+  soil: { use: { Si: 20, C: 30, O: 20 }, min: 20, tech: "chem" },
+  forest: { use: { C: 60, H: 40, O: 40 }, min: 45, tech: "life" },
+  city: { use: { Fe: 80, Si: 60, C: 30 }, min: 90, tech: "city" },
+};
+export const BATCH = 200;
 
-export const EVENTS = {
-  meteor: "Meteor yağmuru", storm: "Güneş fırtınası", quake: "Deprem", raid: "Akıncı saldırısı",
-} as const;
+export const TECHS = [
+  { id: "drill", name: "Derin sondaj", info: "Element çıkarımı 2 katına çıkar", cost: 100, hours: 1, need: "" },
+  { id: "chem", name: "Kimya", info: "Toprak üretimi açılır", cost: 150, hours: 2, need: "" },
+  { id: "life", name: "Biyoloji", info: "Orman üretimi açılır (toprağa ekilir)", cost: 400, hours: 6, need: "chem" },
+  { id: "metal", name: "Metalurji", info: "Bilim kazancı 2 katına çıkar", cost: 500, hours: 8, need: "drill" },
+  { id: "city", name: "Şehircilik", info: "Şehir üretimi açılır", cost: 900, hours: 12, need: "life" },
+  { id: "shield", name: "Gezegen kalkanı", info: "Meteorları engeller", cost: 1500, hours: 24, need: "metal" },
+];
 
-export type Building = { kind: Kind; level: number; doneAt: number | null };
+export const N = 40; // küp-küre çözünürlüğü
+export const CELLS = 6 * (N + 1) * (N + 1);
+
 export type State = {
-  name: string; race: Race; born: number; at: number; res: Res; pop: number;
-  slots: (Building | null)[]; traits: Record<Trait, number>;
-  research: { trait: Trait; doneAt: number } | null; log: { t: number; text: string }[];
+  name: string; born: number; at: number; el: Record<El, number>; science: number;
+  stock: Record<Mat, number>; mat: string; high: string; tech: string[];
+  research: { id: string; doneAt: number } | null; job: { mat: Mat; doneAt: number } | null; log: string[];
 };
 
-export const newState = (name: string, race: Race): State => {
-  const now = Date.now();
-  return { name, race, born: now, at: now, pop: 20, slots: Array(24).fill(null),
-    res: { energy: 200, mineral: 300, food: 200, science: 0 },
-    traits: { industry: 0, biology: 0, adapt: 0 }, research: null, log: [] };
-};
+export const newState = (name: string): State => ({
+  name, born: Date.now(), at: Date.now(), science: 0,
+  el: { H: 200, O: 250, Si: 150, C: 100, Fe: 60 },
+  stock: { water: 1500, sand: 500, rock: 300, soil: 0, forest: 0, city: 0 },
+  mat: "0".repeat(CELLS), high: "4".repeat(CELLS), tech: [], research: null, job: null, log: [],
+});
 
-export const level = (s: State, k: Kind) =>
-  s.slots.reduce((n, b) => n + (b?.kind === k ? (b.doneAt ? b.level - 1 : b.level) : 0), 0);
-export const capacity = (s: State) => 50 + level(s, "habitat") * 50;
-
-export function rates(s: State): Res {
-  const m = 1 + s.traits.industry * 0.1;
-  const b: Partial<Res> = RACES[s.race].bonus;
-  const f = (k: keyof Res, v: number) => v * m * (b[k] ?? 1);
-  return { energy: f("energy", 10 + level(s, "solar") * 40), mineral: f("mineral", 8 + level(s, "mine") * 30),
-    food: f("food", 10 + level(s, "farm") * 30) - s.pop * 0.2, science: f("science", level(s, "lab") * 8) };
+export function rates(s: State) {
+  const count = (c: string) => s.mat.split(c).length - 1;
+  const x = s.tech.includes("drill") ? 2 : 1;
+  return {
+    el: { H: 60 * x, O: 80 * x, Si: 50 * x, C: 30 * x, Fe: 20 * x },
+    science: (20 + count("1") / 200 + count("5") / 50 + count("6") / 10) * (s.tech.includes("metal") ? 2 : 1),
+  };
 }
 
-export function cost(kind: Kind, lv: number) {
-  const d = BUILDINGS[kind], x = Math.pow(1.8, lv - 1);
-  return { mineral: Math.round(d.mineral * x), energy: Math.round(d.energy * x), ms: d.min * 60_000 * Math.pow(2, lv - 1) };
-}
-export const researchCost = (lv: number) => ({ science: 40 * 2 ** lv, ms: (lv + 1) * 2 * H });
-
-export function eventAt(s: State, i: number) {
-  let x = (Math.floor(s.born / 1000) + i * 7919) % 2147483647;
-  x = (x * 48271) % 2147483647;
-  const kinds = Object.keys(EVENTS) as (keyof typeof EVENTS)[];
-  return { kind: kinds[x % 4], power: Math.min(0.5, 0.1 + i * 0.01 + (x % 10) / 100), t: s.born + i * EVENT_EVERY };
-}
-export const nextEvent = (s: State, t: number) => eventAt(s, Math.floor((t - s.born) / EVENT_EVERY) + 1);
-
-export function defense(s: State, kind: keyof typeof EVENTS) {
-  const guard = kind === "raid" ? level(s, "turret") * 0.2 : kind === "quake" ? 0 : level(s, "shield") * 0.2;
-  return Math.min(0.9, guard + s.traits.adapt * 0.08);
-}
-
-function produce(s: State, ms: number) {
-  const r = rates(s), h = ms / H;
-  (Object.keys(r) as (keyof Res)[]).forEach((k) => (s.res[k] = Math.max(0, s.res[k] + r[k] * h)));
-  if (s.res.food > 0) s.pop = Math.min(capacity(s), s.pop + 2 * (1 + s.traits.biology * 0.2) * h);
-  else s.pop = Math.max(5, s.pop - 3 * h);
-}
-
-/** Geçen süreyi olay sırasına göre işler. Çevrimdışı en fazla 3 gün hesaplanır. */
 export function advance(prev: State, now: number): State {
-  const s: State = structuredClone(prev);
-  if (now - s.at > 72 * H) s.at = now - 72 * H;
-  while (s.at < now) {
-    const ev = nextEvent(s, s.at);
-    const ends = s.slots.flatMap((b) => (b?.doneAt ? [b.doneAt] : []));
-    if (s.research) ends.push(s.research.doneAt);
-    const t = Math.max(s.at, Math.min(now, ev.t, ...ends));
-    produce(s, t - s.at);
-    s.at = t;
-    s.slots.forEach((b) => { if (b?.doneAt && b.doneAt <= t) b.doneAt = null; });
-    if (s.research && s.research.doneAt <= t) { s.traits[s.research.trait]++; s.research = null; }
-    if (t === ev.t) {
-      const hit = ev.power * (1 - defense(s, ev.kind));
-      (["energy", "mineral", "food"] as const).forEach((k) => (s.res[k] *= 1 - hit));
-      s.pop = Math.max(5, s.pop * (1 - hit / 2));
-      let extra = "";
-      const i = s.slots.findIndex((b) => b && !b.doneAt);
-      if (hit > 0.25 && i >= 0) {
-        const b = s.slots[i]!;
-        extra = `, ${BUILDINGS[b.kind].name} hasar gördü`;
-        if (b.level > 1) b.level--; else s.slots[i] = null;
-      }
-      s.log = [{ t, text: `${EVENTS[ev.kind]}: kayıp %${Math.round(hit * 100)}${extra}` }, ...s.log].slice(0, 20);
+  const s = structuredClone(prev);
+  const h = Math.min(now - s.at, 72 * H) / H, r = rates(s);
+  (Object.keys(r.el) as El[]).forEach((k) => (s.el[k] += r.el[k] * h));
+  s.science += r.science * h;
+  if (s.job && s.job.doneAt <= now) { s.stock[s.job.mat] += BATCH; s.job = null; }
+  if (s.research && s.research.doneAt <= now) { s.tech.push(s.research.id); s.research = null; }
+  const last = Math.floor((s.at - s.born) / METEOR_EVERY), cur = Math.floor((now - s.born) / METEOR_EVERY);
+  for (let i = Math.max(last + 1, cur - 5); i <= cur; i++) {
+    if (s.tech.includes("shield")) break;
+    const c = (Math.floor(s.born / 1000) + i * 7919) % CELLS;
+    const side = N + 1, face = Math.floor(c / (side * side));
+    const mat = s.mat.split(""), high = s.high.split("");
+    for (let k = face * side * side; k < (face + 1) * side * side; k++) {
+      const d = Math.hypot((k % side) - (c % side), Math.floor(k / side) % side - Math.floor(c / side) % side);
+      if (d < 4) { mat[k] = "0"; high[k] = d < 2.5 ? "1" : "5"; }
     }
+    s.mat = mat.join(""); s.high = high.join("");
+    s.log.unshift(`${new Date(s.born + i * METEOR_EVERY).toLocaleString("tr-TR")}: meteor krater açtı`);
   }
+  s.log = s.log.slice(0, 15);
+  s.at = now;
   return s;
 }

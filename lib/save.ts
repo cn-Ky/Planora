@@ -3,7 +3,7 @@ import type { State } from "./game";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const sb = url && key ? createClient(url, key) : null;
-const KEY = "planora-save";
+const KEY = "planora-world";
 
 async function userId() {
   if (!sb) return null;
@@ -12,13 +12,13 @@ async function userId() {
 }
 export async function load(): Promise<State | null> {
   let local: State | null = null;
-  try { local = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem("koloni-save") || "null"); } catch {}
+  try { local = JSON.parse(localStorage.getItem(KEY) || "null"); } catch {}
   try {
     const id = await userId();
     if (id) {
       const { data } = await sb!.from("saves").select("state").eq("user_id", id).maybeSingle();
       const cloud = data?.state as State | undefined;
-      if (cloud && (!local || cloud.at > local.at)) return cloud;
+      if (cloud?.mat && (!local || cloud.at > local.at)) return cloud;
     }
   } catch {}
   return local;
